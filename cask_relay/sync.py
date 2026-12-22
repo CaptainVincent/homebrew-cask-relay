@@ -289,10 +289,19 @@ def upstream_updates(root, names, records, tap, bump, dry_run, run, *, trust=Fal
                     f"Native bump did not produce the requested version: {name}"
                 )
             routine, why = routine_recipe_change(before, after)
-            if not routine and name == "chromedriver":
-                # shortcut: restore the one observed formatter-only deletion; review other diffs.
-                stanza = '\n  conflicts_with cask: "chromedriver@beta"\n'
-                restored = after.replace(stanza, "\n" + stanza, 1)
+            if not routine:
+                # Homebrew style collapses consecutive blank lines left by disable!.
+                # Reinsert only those blanks and require the original strict comparison.
+                lines = after.splitlines(keepends=True)
+                original = before.splitlines(keepends=True)
+                for i, line in enumerate(original):
+                    if (
+                        i
+                        and line == original[i - 1] == "\n"
+                        and lines[i : i + 1] != ["\n"]
+                    ):
+                        lines.insert(i, line)
+                restored = "".join(lines)
                 if routine_recipe_change(before, restored)[0]:
                     path.write_bytes(restored.encode("utf-8"))
                     after = restored

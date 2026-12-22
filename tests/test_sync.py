@@ -672,18 +672,24 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(before, self.files())
 
     def test_chromedriver_formatter_blank_is_restored_but_code_is_not(self):
-        token = "chromedriver"
+        self.check_formatter("chromedriver", 'conflicts_with cask: "chromedriver@beta"')
+
+    def test_xld_formatter_blank_is_restored_but_code_is_not(self):
+        self.check_formatter("xld", "auto_updates true")
+
+    def check_formatter(self, token, stanza):
         (self.root / "casks.txt").write_text(token + "\n")
-        self.source = self.source.replace('cask "min"', 'cask "chromedriver"').replace(
-            "\nend\n", '\n\n\n  conflicts_with cask: "chromedriver@beta"\nend\n'
+        self.source = self.source.replace('cask "min"', f'cask "{token}"').replace(
+            "\nend\n", f"\n\n\n  {stanza}\nend\n"
         )
-        self.meta.update(token=token, ruby_source_path="Casks/c/chromedriver.rb")
+        relative = f"Casks/{token[0]}/{token}.rb"
+        self.meta.update(token=token, ruby_source_path=relative)
         self.do_sync()
-        file = self.root / "Casks/c/chromedriver.rb"
+        file = self.root / relative
         before = file.read_text()
         expected = before.replace('version "1.0"', 'version "2.0"')
-        formatted = expected.replace("\n\n\n  conflicts_with", "\n\n  conflicts_with")
-        candidate = formatted.replace("conflicts_with", "depends_on")
+        formatted = expected.replace("\n\n\n  ", "\n\n  ")
+        candidate = formatted.replace(stanza, "depends_on :macos")
         checked = []
 
         def run(args):

@@ -13,22 +13,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  prepare:
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name == 'workflow_dispatch' || vars.CASK_RELAY_ENABLED == 'true')
     runs-on: macos-latest
     timeout-minutes: 45
     outputs:
-      branch: ${{ steps.publish.outputs.branch }}
-      sha: ${{ steps.publish.outputs.sha }}
-      automatic: ${{ steps.publish.outputs.automatic }}
+      patch: ${{ steps.prepare.outputs.patch }}
       failed: ${{ steps.prepare.outputs.failed }}
       restored: ${{ steps.prepare.outputs.restored }}
       passed: ${{ steps.prepare.outputs.passed }}
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_ANALYTICS: "1"
@@ -37,11 +34,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          fetch-depth: 0
 
       - name: Validate and prepare updates (no app installs)
         id: prepare
         shell: bash
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           brew update --quiet
@@ -65,7 +63,36 @@ jobs:
               print('restored=' + ' '.join(restored), file=out)
               print('passed=' + ' '.join(passed), file=out)
           PY
+          git diff --cached --quiet
+          python3 -m cask_relay policy | jq -e '.publishable == true'
+          patch=$(git diff -- Casks source-lock.json | base64 | tr -d '\n')
+          echo "patch=$patch" >> "$GITHUB_OUTPUT"
 
+  update:
+    needs: prepare
+    if: needs.prepare.outputs.patch != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      branch: ${{ steps.publish.outputs.branch }}
+      sha: ${{ steps.publish.outputs.sha }}
+      automatic: ${{ steps.publish.outputs.automatic }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Apply only generated files on a clean runner
+        env:
+          PATCH: ${{ needs.prepare.outputs.patch }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH" | base64 --decode | git apply --include='Casks/*/*.rb' --include=source-lock.json -
+          if git diff --quiet; then exit 1; fi
       - name: Publish or refresh the bot PR
         id: publish
         env:
@@ -74,8 +101,8 @@ jobs:
         run: bash .github/publish-casks.sh
 
   review-notices:
-    needs: update
-    if: needs.update.outputs.restored != '' || needs.update.outputs.passed != ''
+    needs: prepare
+    if: needs.prepare.outputs.restored != '' || needs.prepare.outputs.passed != ''
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -84,8 +111,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESTORED: ${{ needs.update.outputs.restored }}
-          PASSED: ${{ needs.update.outputs.passed }}
+          RESTORED: ${{ needs.prepare.outputs.restored }}
+          PASSED: ${{ needs.prepare.outputs.passed }}
         run: |
           set -euo pipefail
           open=$(gh issue list --state open --limit 1000 --json title)
@@ -102,13 +129,13 @@ jobs:
           done
 
   report-failures:
-    needs: update
-    if: needs.update.outputs.failed != ''
+    needs: prepare
+    if: needs.prepare.outputs.failed != ''
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - env:
-          FAILED: ${{ needs.update.outputs.failed }}
+          FAILED: ${{ needs.prepare.outputs.failed }}
         run: |
           echo "::error::Skipped failed casks: $FAILED. See the prepare step."
           exit 1

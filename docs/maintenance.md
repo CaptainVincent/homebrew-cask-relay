@@ -62,8 +62,9 @@ run for the exact published SHA. A separate job squash-merges only routine
 strictly newer version/checksum updates after success, checking the base and
 pinning the PR head. A changed base requires a rerun. Official recipe code or
 provenance-only changes require owner review of the whole PR. Unexpected native
-code changes are rejected and rolled back, not published. Preparation and
-publication share a runner; the diff check is not a sandbox.
+code changes are rejected and rolled back, not published. The macOS preparation
+job uses a read-only GitHub token for Homebrew API calls. A separate publication
+runner applies only the recipe and lock patch, then checks policy and tests again.
 
 Leave `CASK_RELAY_ENABLED` unset until a manual maintenance run succeeds. Verify an install, a tap
 migration, an upgrade, and a maintenance run in a test repository before

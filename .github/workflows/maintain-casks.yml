@@ -15,13 +15,15 @@ concurrency:
 jobs:
   update:
     if: >-
-      github.ref_name == github.event.repository.default_branch &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name == 'workflow_dispatch' || vars.CASK_RELAY_ENABLED == 'true')
     runs-on: macos-latest
     timeout-minutes: 45
     outputs:
       branch: ${{ steps.publish.outputs.branch }}
       sha: ${{ steps.publish.outputs.sha }}
+      automatic: ${{ steps.publish.outputs.automatic }}
+      failed: ${{ steps.prepare.outputs.failed }}
     permissions:
       contents: write
       pull-requests: write
@@ -30,11 +32,13 @@ jobs:
       HOMEBREW_NO_ANALYTICS: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6; immutable official action
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Validate and prepare updates (no app installs)
+        id: prepare
         shell: bash
         run: |
           set -euo pipefail
@@ -47,62 +51,79 @@ jobs:
           mkdir -p "$(dirname "$tap_path")"
           ln -s "$GITHUB_WORKSPACE" "$tap_path"
           python3 -m unittest discover -s tests -v
-          python3 -m cask_relay sync
-          decision="$(python3 -m cask_relay policy)"
-          printf '%s\n' "$decision"
-          printf '%s' "$decision" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["publishable"] is True else 1)'
-          routine="$(printf '%s' "$decision" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["automatic"]).lower())')"
-          if [[ "$routine" == true ]]; then
-            python3 -m cask_relay list | while IFS= read -r cask; do
-              brew trust --cask "$tap/$cask"
-            done
-            python3 -m cask_relay sync --tap "$tap" --bump
-          else
-            echo "New/changed recipe code awaits review; not evaluating it with Homebrew"
-          fi
+          python3 - "$tap" <<'PY'
+          import os, sys
+          from pathlib import Path
+          from cask_relay.sync import maintain
+          failures = maintain(Path.cwd(), sys.argv[1])
+          for name, error in failures.items():
+              print(f"Failed {name}: {error!r}")
+          if failures:
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                  print('failed=' + ', '.join(failures), file=out)
+          PY
 
-      - name: Open a pull request for review
+      - name: Publish or refresh the bot PR
         id: publish
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash .github/publish-casks.sh
+
+  report-failures:
+    needs: update
+    if: needs.update.outputs.failed != ''
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          FAILED: ${{ needs.update.outputs.failed }}
         run: |
-          set -euo pipefail
-          git diff --cached --quiet || { echo "Unexpected staged changes"; exit 1; }
-          decision="$(python3 -m cask_relay policy)"
-          printf '%s\n' "$decision"
-          printf '%s' "$decision" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["publishable"] is True else 1)'
-          git diff --quiet && exit 0
-          open="$(gh pr list --state open --json headRefName --jq 'map(select(.headRefName | startswith("automation/casks-"))) | length')"
-          [[ "$open" == 0 ]] || { echo "An update PR already awaits review; leaving it untouched"; exit 0; }
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u -- Casks source-lock.json
-          git diff --cached --quiet && exit 0
-          python3 -m unittest discover -s tests
-          branch="automation/casks-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          git switch -c "$branch"
-          git commit -m "Update selected casks from official sources"
-          gh auth setup-git
-          git push --set-upstream origin "$branch"
-          gh pr create --base "$DEFAULT_BRANCH" --head "$branch" \
-            --title "Update selected casks" \
-            --body "Review the recipe and source-lock changes before merging. No applications were installed and no OS security settings were changed."
-          printf 'branch=%s\nsha=%s\n' "$branch" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "::error::Skipped failed casks: $FAILED. See the prepare step."
+          exit 1
+
   dispatch-checks:
     needs: update
     if: needs.update.outputs.branch != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: write
+      checks: read
     steps:
-      - name: Start Checks on the published commit
-        shell: bash
+      - name: Run Checks and wait for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.update.outputs.branch }}
           SHA: ${{ needs.update.outputs.sha }}
         run: |
-          gh workflow run checks.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" --raw-field "expected_sha=$SHA"
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions"
+          id=$(gh api -H 'X-GitHub-Api-Version: 2026-03-10' "$api/workflows/checks.yml/dispatches" \
+            -f ref="$BRANCH" -f "inputs[expected_sha]=$SHA" --jq .workflow_run_id)
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh run watch "$id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 10
+          [[ "$(gh api "$api/runs/$id" --jq '.head_sha + ":" + .conclusion')" == "$SHA:success" ]]
+
+  merge-routine:
+    needs: [update, dispatch-checks]
+    if: needs.update.outputs.automatic == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Squash only the verified PR head against the original base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BRANCH: ${{ needs.update.outputs.branch }}
+          SHA: ${{ needs.update.outputs.sha }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ "$(gh api "$repo/commits/$DEFAULT_BRANCH" --jq .sha)" == "$GITHUB_SHA" ]]
+          pr=$(gh api --method GET "$repo/pulls" -f state=open -f base="$DEFAULT_BRANCH" \
+            -f head="$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq '.[] | select(.user.login == "github-actions[bot]" and .draft == false) | .number')
+          [[ "$pr" =~ ^[0-9]+$ ]]
+          gh api --method PUT "$repo/pulls/$pr/merge" -f sha="$SHA" -f merge_method=squash --jq .merged | grep -qx true

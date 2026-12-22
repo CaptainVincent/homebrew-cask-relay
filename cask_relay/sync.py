@@ -144,7 +144,7 @@ def official(token, download):
     }
 
 
-def prepare(root, names, download):
+def prepare(root, names, download, only=None):
     lock_path = root / "source-lock.json"
     if lock_path.is_symlink():
         raise ValueError("source-lock.json must not be a symlink")
@@ -162,8 +162,12 @@ def prepare(root, names, download):
         raise ValueError(
             "Unlisted casks remain: migrate their consumers before removing them"
         )
-    plan, records = {}, {}
+    if only is not None and only not in names:
+        raise ValueError(f"Not allowlisted: {only}")
+    plan, records = {}, dict(previous)
     for name in names:
+        if only is not None and name != only:
+            continue
         path = root / "Casks" / name[0] / (name + ".rb")
         text, record = official(name, download)
         old = previous.get(name)
@@ -209,7 +213,7 @@ def prepare(root, names, download):
     return plan, records
 
 
-def upstream_updates(root, names, records, tap, bump, dry_run, run):
+def upstream_updates(root, names, records, tap, bump, dry_run, run, *, trust=False):
     tap = tap.lower()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*", tap):
         raise ValueError("Use a fully qualified owner/tap")
@@ -218,6 +222,8 @@ def upstream_updates(root, names, records, tap, bump, dry_run, run):
             "The named tap is not this checkout; refusing to modify another installation"
         )
     full_names = [f"{tap}/{name}" for name in names]
+    if trust:
+        run(["brew", "trust", "--cask", *full_names])
     checks = parse_json(
         run(["brew", "livecheck", "--cask", "--json", *full_names]), "brew livecheck"
     )
@@ -334,7 +340,34 @@ def upstream_updates(root, names, records, tap, bump, dry_run, run):
     return updates
 
 
-def sync(root, dry_run=False, tap=None, bump=False, download=fetch, run=command):
+def maintain(root, tap, run=command):
+    """CI only: each allowlisted recipe and its lock entry form one transaction."""
+    failures = {}
+    for name in tokens(root):
+        try:
+            sync(root, tap=tap, bump=True, run=run, maintenance_token=name)
+        except (
+            ValueError,
+            TypeError,
+            RuntimeError,
+            OSError,
+            subprocess.TimeoutExpired,
+            KeyError,
+        ) as error:
+            failures[name] = str(error)
+    return failures
+
+
+def sync(
+    root,
+    dry_run=False,
+    tap=None,
+    bump=False,
+    download=fetch,
+    run=command,
+    *,
+    maintenance_token=None,
+):
     root = Path(root).resolve()
     if bump and not tap:
         raise ValueError(
@@ -350,7 +383,9 @@ def sync(root, dry_run=False, tap=None, bump=False, download=fetch, run=command)
             "Native bump needs 5 GiB reserve + 2 GiB download allowance + 64 MiB"
         )
     names = tokens(root)
-    plan, records = prepare(root, names, download)
+    plan, records = prepare(root, names, download, only=maintenance_token)
+    if maintenance_token is not None:
+        names = [maintenance_token]
     lock_path = root / "source-lock.json"
     paths = [*plan, lock_path]
     snapshot = {p: p.read_bytes() if p.exists() else None for p in paths}
@@ -364,6 +399,10 @@ def sync(root, dry_run=False, tap=None, bump=False, download=fetch, run=command)
                     before.decode("utf-8"), data.decode("utf-8")
                 )[0]
             ):
+                if maintenance_token is not None:
+                    # Keep verified official changes for review, never evaluate them.
+                    tap, bump = None, False
+                    break
                 raise ValueError(
                     f"Review and sync {path.name} before invoking Homebrew"
                 )
@@ -379,7 +418,16 @@ def sync(root, dry_run=False, tap=None, bump=False, download=fetch, run=command)
         if bump and not dry_run:
             touched.update(plan)
         updates = (
-            upstream_updates(root, names, records, tap, bump, dry_run, run)
+            upstream_updates(
+                root,
+                names,
+                records,
+                tap,
+                bump,
+                dry_run,
+                run,
+                trust=maintenance_token is not None and not dry_run,
+            )
             if tap
             else []
         )
@@ -521,6 +569,8 @@ def update_policy(root, run=command):
         if before[name]["artifact_host"] != after[name]["artifact_host"]:
             reasons.append(f"{name}: publisher host changed")
             continue
+        if old_text == new_text and before[name] != after[name]:
+            reasons.append(f"{name}: provenance-only changes require review")
         allowed, reason = routine_recipe_change(old_text, new_text)
         if not allowed:
             reasons.append(f"{name}: {reason}")

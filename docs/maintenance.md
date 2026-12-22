@@ -31,20 +31,26 @@ but does not install apps. Run it from the registered checkout with
 
 Pushes to `main` and pull requests run the read-only checks. The maintenance
 workflow runs on the default branch. Start it manually in Actions, or set
-`CASK_RELAY_ENABLED` to `true` to schedule it daily. It opens a pull request for any accepted
-change, including routine bumps. It never pushes to the default branch. An
-open update PR blocks new ones. One failed version check stops the batch.
-If a native bump changes more than the routine policy allows, the job reports
-the cask, versions and a bounded diff, then rolls back without opening a PR.
+`CASK_RELAY_ENABLED` to `true` to schedule it daily. Hosted maintenance handles
+one allowlisted cask at a time. A failed download, livecheck or native audit
+rolls back that cask and leaves the other candidates eligible. A separate
+report job marks the run red and lists failures even if a partial update merges.
+See the prepare log for details. Local `sync --bump` remains all-or-nothing.
 
-The maintenance job runs tests before opening its PR. The job needs contents
-and pull-request write access, and repository settings must allow Actions to
-open a PR. A separate job then starts the read-only Checks workflow on the
-published commit using `workflow_dispatch`. Only that job needs `actions: write`;
-no additional token is required. Use the dispatched Checks result on the PR's
-head commit: GitHub may still show an approval prompt for the separate
-`pull_request` run. Preparation and publication share a runner; the diff check
-is not a sandbox. Review the recipe and lock changes before merging.
+After tests and policy validation, the job opens or refreshes the same bot PR
+from the default branch's freshly verified tree. Prior proposals are not carried
+forward if they fail verification this time. No force push is used. A draft,
+multiple bot PRs or non-bot commits require manual intervention. With no diff,
+no PR is created or changed. Repository settings must allow Actions to create
+PRs and allow squash merges.
+
+Only the dispatch job needs `actions: write`. It waits for the read-only Checks
+run for the exact published SHA. A separate job squash-merges only routine
+strictly newer version/checksum updates after success, checking the base and
+pinning the PR head. A changed base requires a rerun. Official recipe code or
+provenance-only changes require owner review of the whole PR. Unexpected native
+code changes are rejected and rolled back, not published. Preparation and
+publication share a runner; the diff check is not a sandbox.
 
 Leave `CASK_RELAY_ENABLED` unset until a manual maintenance run succeeds. Verify an install, a tap
 migration, an upgrade, and a maintenance run in a test repository before

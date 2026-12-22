@@ -139,15 +139,21 @@ class SyncTests(unittest.TestCase):
                     raise RuntimeError("404")
             return self.runner(args)
 
-        with patch.object(
-            cask_sync,
-            "official",
-            side_effect=lambda name, _: (
-                (self.root / f"Casks/{name[0]}/{name}.rb").read_text(),
-                records[name],
+        with (
+            patch.object(
+                cask_sync,
+                "official",
+                side_effect=lambda name, _, check_restored: (
+                    (self.root / f"Casks/{name[0]}/{name}.rb").read_text(),
+                    records[name],
+                ),
             ),
+            patch.object(cask_sync, "assess", return_value=True),
         ):
-            failures = cask_sync.maintain(self.root, "owner/tools", run=run)
+            failures, restored, passed = cask_sync.maintain(
+                self.root, "owner/tools", run=run
+            )
+        self.assertEqual((restored, passed), ([], ["min"]))
         self.assertEqual(list(failures), ["rar"])
         self.assertIn("404", failures["rar"])
         self.assertEqual(rar.read_bytes(), before)
@@ -325,6 +331,39 @@ class SyncTests(unittest.TestCase):
         self.do_sync()
         self.assertEqual((self.root / "Casks/m/min.rb").read_text(), self.source)
 
+    def test_restoration_pauses_before_homebrew(self):
+        self.do_sync()
+        before = self.files()
+        self.calls.clear()
+        self.meta["disabled"] = False
+        self.source = (self.root / "Casks/m/min.rb").read_text()
+        with self.assertRaises(cask_sync.OfficialRestored):
+            self.do_sync(maintenance_token="min", tap="owner/tools", bump=True)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.calls, [])
+        with patch.object(
+            cask_sync, "official", side_effect=cask_sync.OfficialRestored
+        ):
+            self.assertEqual(
+                cask_sync.maintain(self.root, "owner/tools", self.runner),
+                ({}, ["min"], []),
+            )
+
+    def test_assessment_error_rolls_back_but_rejection_is_expected(self):
+        self.do_sync()
+        self.latest = "2.0"
+        before = self.files()
+        with (
+            patch.object(cask_sync, "assess", side_effect=RuntimeError("scan failed")),
+            self.assertRaisesRegex(RuntimeError, "scan failed"),
+        ):
+            self.do_sync(maintenance_token="min", tap="owner/tools", bump=True)
+        self.assertEqual(self.files(), before)
+        with patch.object(cask_sync, "assess", return_value=False):
+            result = self.do_sync(maintenance_token="min", tap="owner/tools", bump=True)
+        self.assertFalse(result["gatekeeper_passed"])
+        self.assertIn('version "2.0"', (self.root / "Casks/m/min.rb").read_text())
+
     def test_multiline_disable_is_not_partially_removed(self):
         self.source = self.source.replace(", because:", ",\n    because:")
         before = self.files()
@@ -427,7 +466,9 @@ class SyncTests(unittest.TestCase):
         with patch.object(
             cask_sync, "official", return_value=cask_sync.official("min", self.fetch)
         ):
-            failures = cask_sync.maintain(self.root, "owner/tools", run=self.runner)
+            failures, _, _ = cask_sync.maintain(
+                self.root, "owner/tools", run=self.runner
+            )
         self.assertEqual(failures, {})
         self.assertFalse(any(call[0] == "brew" for call in self.calls))
         decision = cask_sync.update_policy(self.root, self.policy_runner(baseline))

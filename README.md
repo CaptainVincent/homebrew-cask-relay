@@ -5,8 +5,9 @@ main tap disabled these casks after they failed its Gatekeeper check.
 Downloads still come from the original publishers. This tap does not change
 Gatekeeper settings or remove quarantine. macOS may still block an app.
 
-Preview: recipes and local checks are verified, but installs, upgrades, and
-GitHub Actions have not been tested end to end.
+RAR 7.30 and later require Apple Silicon. The previous Intel download name
+is no longer published for 7.30. Existing installations are not removed.
+Installs and upgrades have not been tested end to end.
 
 ## Install
 
@@ -42,8 +43,15 @@ for failures: changes to other casks and newly granted trust are not rolled back
 `./scripts/trust-casks` still previews trust only. Pass `--apply` to grant
 individual trust without switching any casks.
 
-Once switched, use `brew upgrade` as usual. For self-updating casks such as Min
-and XLD, use `brew upgrade --cask --greedy` with the full cask name.
+After a verified update merges, run `brew update` to refresh the tap, then
+`brew outdated --cask` to preview and `brew upgrade` to upgrade. Homebrew
+7.0.21 normally checks the app versions for Min and XLD. If excluded by your
+settings or Homebrew version, use `brew outdated --cask --greedy` and
+`brew upgrade --cask --greedy captainvincent/cask-relay/min captainvincent/cask-relay/xld`.
+
+Scheduled maintenance checks publisher releases and assesses verified downloads
+on the runner's architecture. A signing recovery or official re-enablement
+opens a review issue, not an automatic uninstall or change of tap.
 
 See the [cask list](casks.txt) and [maintenance notes](docs/maintenance.md).
 Based on [homebrew-attic](https://github.com/ylluminate/homebrew-attic).

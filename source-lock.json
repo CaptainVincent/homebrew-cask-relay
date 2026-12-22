@@ -27,7 +27,7 @@
     "artifact_host": "www.rarlab.com",
     "official_recipe_sha256": "34339ba1d80626458fe152fabc869c8adabf88a33a3b0fd579f10ff384e86774",
     "official_version": "7.23",
-    "recipe_sha256": "34339ba1d80626458fe152fabc869c8adabf88a33a3b0fd579f10ff384e86774",
+    "recipe_sha256": "0758d4ea5c4ba64bd36ec98ce4c47e4a26a869a4ae16a3d7fd8cbf4bf0b7297b",
     "source_sha256": "2f3ca8906447fa7f368651465119e922f5cba67ac7b9502b0944afbdb4952dc8",
     "source_url": "https://raw.githubusercontent.com/Homebrew/homebrew-cask/1fc7fa58a896af13c7e14d0b87114aa6a4ec422f/Casks/r/rar.rb"
   },

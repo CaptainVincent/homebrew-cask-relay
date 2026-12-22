@@ -10,6 +10,7 @@ from difflib import unified_diff
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .gatekeeper import assess
 from .recipe import VERSION, recipe_shape, routine_recipe_change, version_key
 
 GATEKEEPER = "fails_gatekeeper_check"
@@ -94,7 +95,11 @@ def validate_recipe(token, text):
         raise ValueError(f"Security-sensitive recipe requires manual review: {token}")
 
 
-def official(token, download):
+class OfficialRestored(Exception):
+    """Stop proposing Relay upgrades and request an owner migration review."""
+
+
+def official(token, download, *, check_restored=False):
     meta = parse_json(
         download(f"https://formulae.brew.sh/api/cask/{token}.json"),
         f"Homebrew API ({token})",
@@ -135,6 +140,8 @@ def official(token, download):
         or endpoint.password
     ):
         raise ValueError(f"Non-HTTPS artifact URL: {token}")
+    if check_restored and not meta["disabled"] and not meta["deprecated"]:
+        raise OfficialRestored(token)
     return text, {
         "source_url": url,
         "source_sha256": source_sha,
@@ -169,7 +176,7 @@ def prepare(root, names, download, only=None):
         if only is not None and name != only:
             continue
         path = root / "Casks" / name[0] / (name + ".rb")
-        text, record = official(name, download)
+        text, record = official(name, download, check_restored=only is not None)
         old = previous.get(name)
         if old:
             if record["artifact_host"] != old["artifact_host"]:
@@ -342,10 +349,14 @@ def upstream_updates(root, names, records, tap, bump, dry_run, run, *, trust=Fal
 
 def maintain(root, tap, run=command):
     """CI only: each allowlisted recipe and its lock entry form one transaction."""
-    failures = {}
+    failures, restored, passed = {}, [], []
     for name in tokens(root):
         try:
-            sync(root, tap=tap, bump=True, run=run, maintenance_token=name)
+            result = sync(root, tap=tap, bump=True, run=run, maintenance_token=name)
+            if result.get("gatekeeper_passed"):
+                passed.append(name)
+        except OfficialRestored:
+            restored.append(name)
         except (
             ValueError,
             TypeError,
@@ -355,7 +366,7 @@ def maintain(root, tap, run=command):
             KeyError,
         ) as error:
             failures[name] = str(error)
-    return failures
+    return failures, restored, passed
 
 
 def sync(
@@ -431,6 +442,7 @@ def sync(
             if tap
             else []
         )
+        result = {"casks": names, "dry_run": dry_run, "upstream_updates": updates}
         if not dry_run:
             bumped = {row["cask"] for row in updates} if bump else set()
             for path in plan:
@@ -441,11 +453,17 @@ def sync(
                     raise ValueError(f"Unrecorded recipe change: {name}")
                 if name in bumped:
                     run(["ruby", "-c", str(path)])
+                if maintenance_token is not None and tap:
+                    result["gatekeeper_passed"] = assess(
+                        f"{tap}/{name}",
+                        path.read_text(),
+                        records[name]["artifact_host"],
+                    )
             data = (json.dumps(records, indent=2, sort_keys=True) + "\n").encode()
             if snapshot[lock_path] != data:
                 touched.add(lock_path)
                 lock_path.write_bytes(data)
-        return {"casks": names, "dry_run": dry_run, "upstream_updates": updates}
+        return result
     except BaseException:
         for path in sorted(touched):
             data = snapshot[path]

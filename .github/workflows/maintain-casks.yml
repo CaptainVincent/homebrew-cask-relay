@@ -24,6 +24,8 @@ jobs:
       sha: ${{ steps.publish.outputs.sha }}
       automatic: ${{ steps.publish.outputs.automatic }}
       failed: ${{ steps.prepare.outputs.failed }}
+      restored: ${{ steps.prepare.outputs.restored }}
+      passed: ${{ steps.prepare.outputs.passed }}
     permissions:
       contents: write
       pull-requests: write
@@ -55,12 +57,13 @@ jobs:
           import os, sys
           from pathlib import Path
           from cask_relay.sync import maintain
-          failures = maintain(Path.cwd(), sys.argv[1])
+          failures, restored, passed = maintain(Path.cwd(), sys.argv[1])
           for name, error in failures.items():
               print(f"Failed {name}: {error!r}")
-          if failures:
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-                  print('failed=' + ', '.join(failures), file=out)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('failed=' + ', '.join(failures), file=out)
+              print('restored=' + ' '.join(restored), file=out)
+              print('passed=' + ' '.join(passed), file=out)
           PY
 
       - name: Publish or refresh the bot PR
@@ -69,6 +72,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash .github/publish-casks.sh
+
+  review-notices:
+    needs: update
+    if: needs.update.outputs.restored != '' || needs.update.outputs.passed != ''
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Request a migration or signing review without removing installed casks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESTORED: ${{ needs.update.outputs.restored }}
+          PASSED: ${{ needs.update.outputs.passed }}
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --state open --limit 1000 --json title)
+          notify() {
+            if ! jq -e --arg title "$1" 'any(.[]; .title == $title)' <<<"$open" >/dev/null; then
+              gh issue create --title "$1" --body "$2 See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            fi
+          }
+          for name in $RESTORED; do
+            notify "Review Relay retirement: $name" "Homebrew no longer disables or deprecates this cask. Relay updates paused. Verify the official source, version and signing; migrate users before removing the recipe and lock entry."
+          done
+          for name in $PASSED; do
+            notify "Review Gatekeeper recovery: $name" "The runner's release passed signing checks. Check other supported architectures and request official re-enablement before migrating."
+          done
 
   report-failures:
     needs: update

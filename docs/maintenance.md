@@ -37,6 +37,19 @@ rolls back that cask and leaves the other candidates eligible. A separate
 report job marks the run red and lists failures even if a partial update merges.
 See the prepare log for details. Local `sync --bump` remains all-or-nothing.
 
+For routine candidates, including unchanged releases, CI fetches the runner's
+archive through Homebrew and verifies its SHA-256 against the recipe. It checks
+quarantined temporary app copies with `gktool scan` and verifies notarization
+with `codesign` for each app and binary. It never starts the downloaded apps.
+An expected rejection does not block Relay. A scan error rolls back that cask.
+This is not a test of other architectures or proof of installation safety.
+
+The separate `issues: write` job requests review once per open issue title if
+all artifacts pass or verified Homebrew metadata is active again. In the latter
+case hosted sync pauses that token before evaluating it with Homebrew. Verify
+versions, publisher and platform support, then migrate users before removing
+any allowlist entry, recipe or lock record. No automatic deletion occurs.
+
 After tests and policy validation, the job opens or refreshes the same bot PR
 from the default branch's freshly verified tree. Prior proposals are not carried
 forward if they fail verification this time. No force push is used. A draft,
@@ -57,7 +70,9 @@ migration, an upgrade, and a maintenance run in a test repository before
 advertising them as supported. The local tests use fixtures for Homebrew's
 networked operations.
 
-To include Min and XLD in plain `brew upgrade`, add their names to
+Homebrew 7.0.21 normally checks Min and XLD against their app versions unless
+`HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS` is set. To explicitly include them
+in plain `brew upgrade`, add their names to
 `HOMEBREW_UPGRADE_GREEDY_CASKS` in Homebrew's `brew.env`, keeping any existing
 names. With the default config path `~/.homebrew/brew.env`, the line is
 `HOMEBREW_UPGRADE_GREEDY_CASKS=min xld` (no quotes or `export`).

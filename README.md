@@ -20,13 +20,30 @@ brew trust --cask "$tap/dupeguru"
 brew install --cask "$tap/dupeguru"
 ```
 
-Already installed from another tap? Use `brew reinstall --cask "$tap/dupeguru"`
-instead. To update, run `brew upgrade`. For self-updating casks such as Min
-and XLD, use `brew upgrade --cask --greedy` with the full cask name.
+From this Git checkout, switch the installed casks in `casks.txt` to Relay:
 
-To trust the entire supported list without trusting the tap itself, run
-[`scripts/trust-casks`](scripts/trust-casks) from this checkout to preview the
-commands, then rerun with `--apply`. It does not install or upgrade anything.
+```sh
+./scripts/setup-casks --dry-run  # inspect this Mac; make no Homebrew changes
+./scripts/setup-casks            # trust and switch the list
+```
+
+To switch one cask, pass its name, for example `./scripts/setup-casks chromedriver`.
+The script adds the official Relay tap if needed, but will not trust an existing
+checkout with a different remote or a recipe that differs from this checkout's
+committed recipe and lock. If the checkouts disagree, review and align them
+before trying again. A dry run with no tap installed plans from this checkout;
+it cannot verify the tap until it is added.
+
+The script uses `brew upgrade` for an update and `brew reinstall` for the same
+version. It skips absent casks and those already on Relay, blocks downgrades,
+and checks the recorded source and version after each switch. Check the output
+for failures: changes to other casks and newly granted trust are not rolled back.
+
+`./scripts/trust-casks` still previews trust only. Pass `--apply` to grant
+individual trust without switching any casks.
+
+Once switched, use `brew upgrade` as usual. For self-updating casks such as Min
+and XLD, use `brew upgrade --cask --greedy` with the full cask name.
 
 See the [cask list](casks.txt) and [maintenance notes](docs/maintenance.md).
 Based on [homebrew-attic](https://github.com/ylluminate/homebrew-attic).

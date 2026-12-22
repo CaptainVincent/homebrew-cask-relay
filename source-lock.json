@@ -35,7 +35,7 @@
     "artifact_host": "downloads.sourceforge.net",
     "official_recipe_sha256": "3bb66284ed2ae916e08552b7e5598b75dd1528891d647d74ffe5016278ad94fe",
     "official_version": "20250302",
-    "recipe_sha256": "3bb66284ed2ae916e08552b7e5598b75dd1528891d647d74ffe5016278ad94fe",
+    "recipe_sha256": "a1891c1a5ad0363185dc26cb2401c0e666ece2a538a3b5acc36bf54db911553d",
     "source_sha256": "950b9d0e38daa4b6e5f938ab140fdc8f66783bd5408a99a6d79b3874d913e48b",
     "source_url": "https://raw.githubusercontent.com/Homebrew/homebrew-cask/1fc7fa58a896af13c7e14d0b87114aa6a4ec422f/Casks/x/xld.rb"
   }

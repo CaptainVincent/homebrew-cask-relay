@@ -115,6 +115,48 @@ class SyncTests(unittest.TestCase):
             if p.is_file()
         }
 
+    def test_maintenance_isolates_failed_bump_and_preserves_lock(self):
+        self.do_sync()
+        (self.root / "casks.txt").write_text("rar\nmin\n")
+        rar = self.root / "Casks/r/rar.rb"
+        rar.parent.mkdir()
+        rar.write_bytes(
+            (self.root / "Casks/m/min.rb").read_bytes().replace(b"min", b"rar")
+        )
+        lock = self.root / "source-lock.json"
+        records = json.loads(lock.read_bytes())
+        records["rar"] = dict(records["min"], recipe_sha256=digest(rar.read_bytes()))
+        lock.write_text(json.dumps(records))
+        before = rar.read_bytes()
+        self.latest = "2.0"
+
+        def run(args):
+            if args[-1] == "owner/tools/rar":
+                if args[1] == "livecheck":
+                    return self.runner(args).replace("/min", "/rar")
+                if args[1] == "bump-cask-pr":
+                    rar.write_text("partial write")
+                    raise RuntimeError("404")
+            return self.runner(args)
+
+        with patch.object(
+            cask_sync,
+            "official",
+            side_effect=lambda name, _: (
+                (self.root / f"Casks/{name[0]}/{name}.rb").read_text(),
+                records[name],
+            ),
+        ):
+            failures = cask_sync.maintain(self.root, "owner/tools", run=run)
+        self.assertEqual(list(failures), ["rar"])
+        self.assertIn("404", failures["rar"])
+        self.assertEqual(rar.read_bytes(), before)
+        updated = json.loads(lock.read_bytes())
+        self.assertEqual(updated["rar"], records["rar"])
+        path = self.root / "Casks/m/min.rb"
+        self.assertIn('version "2.0"', path.read_text())
+        self.assertEqual(updated["min"]["recipe_sha256"], digest(path.read_bytes()))
+
     def test_only_gatekeeper_line_removed_and_second_sync_is_noop(self):
         self.do_sync()
         text = (self.root / "Casks/m/min.rb").read_text()
@@ -376,6 +418,31 @@ class SyncTests(unittest.TestCase):
         data = json.loads(path.read_text())
         data["min"]["recipe_sha256"] = digest(text.encode())
         path.write_text(json.dumps(data))
+
+    def test_maintenance_keeps_official_code_changes_for_review_without_brew(self):
+        self.do_sync()
+        baseline = self.files()
+        self.source = self.source.replace("min.zip", "new.zip")
+        self.calls.clear()
+        with patch.object(
+            cask_sync, "official", return_value=cask_sync.official("min", self.fetch)
+        ):
+            failures = cask_sync.maintain(self.root, "owner/tools", run=self.runner)
+        self.assertEqual(failures, {})
+        self.assertFalse(any(call[0] == "brew" for call in self.calls))
+        decision = cask_sync.update_policy(self.root, self.policy_runner(baseline))
+        self.assertTrue(decision["publishable"])
+        self.assertFalse(decision["automatic"])
+
+    def test_provenance_only_change_requires_review(self):
+        self.do_sync()
+        baseline = self.files()
+        path = self.root / "source-lock.json"
+        records = json.loads(path.read_text())
+        records["min"]["source_sha256"] = "f" * 64
+        path.write_text(json.dumps(records))
+        decision = cask_sync.update_policy(self.root, self.policy_runner(baseline))
+        self.assertFalse(decision["automatic"])
 
     def test_routine_policy_accepts_only_newer_version_and_hash_data(self):
         self.do_sync()
